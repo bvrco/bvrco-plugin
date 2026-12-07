@@ -21,7 +21,7 @@ jobs:
           - name: Windows (VST3, x64)
             os: windows-latest
             platform: windows
-configure: ""
+            configure: ""
           - name: macOS (VST3 + AU, universal arm64/x86_64)
             os: macos-latest
             platform: macos

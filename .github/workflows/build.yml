@@ -1,0 +1,62 @@
+name: Build bvrco FX
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (VST3, x64)
+            os: windows-latest
+            platform: windows
+            configure: -G "Visual Studio 17 2022" -A x64
+          - name: macOS (VST3 + AU, universal arm64/x86_64)
+            os: macos-latest
+            platform: macos
+            configure: -G Xcode
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.configure }}
+
+      - name: Build plugin + DSP tests
+        run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 4
+
+      - name: Run DSP test-suite
+        run: ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure
+
+      - name: Collect artefacts (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/Source/Plugin/bvrco_fx_plugin_artefacts/${{ env.BUILD_TYPE }}/VST3/*.vst3" dist/
+          Compress-Archive -Path dist/* -DestinationPath "bvrco-fx-windows-vst3.zip"
+
+      - name: Collect artefacts (macOS)
+        if: matrix.platform == 'macos'
+        run: |
+          mkdir -p dist
+          cp -R build/Source/Plugin/bvrco_fx_plugin_artefacts/${{ env.BUILD_TYPE }}/VST3/*.vst3 dist/
+          cp -R build/Source/Plugin/bvrco_fx_plugin_artefacts/${{ env.BUILD_TYPE }}/AU/*.component dist/
+          ditto -c -k --sequesterRsrc --keepParent dist bvrco-fx-macos-vst3-au.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bvrco-fx-${{ matrix.platform }}
+          path: |
+            bvrco-fx-*.zip

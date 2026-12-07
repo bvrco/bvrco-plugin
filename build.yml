@@ -1,0 +1,104 @@
+name: Build bvrco FX
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (VST3, x64)
+            os: windows-latest
+            platform: windows
+            configure: -G "Visual Studio 17 2022" -A x64
+          - name: macOS (VST3 + AU, universal arm64/x86_64)
+            os: macos-latest
+            platform: macos
+            configure: -G Xcode
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.configure }}
+
+      - name: Build plugin + DSP tests
+        run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 4
+
+      # The headless DSP suite (filters, tape stop, reverse, glitch, sequencer, modulation,
+      # 57 factory presets, 44.1-192 kHz robustness) must pass before anything is published.
+      - name: Run DSP test-suite
+        run: ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure
+
+      - name: Collect artefacts (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/Source/Plugin/bvrco_fx_plugin_artefacts/${{ env.BUILD_TYPE }}/VST3/*.vst3" dist/
+          Compress-Archive -Path dist/* -DestinationPath "bvrco-fx-windows-vst3.zip"
+
+      - name: Collect artefacts (macOS)
+        if: matrix.platform == 'macos'
+        run: |
+          mkdir -p dist
+          cp -R build/Source/Plugin/bvrco_fx_plugin_artefacts/${{ env.BUILD_TYPE }}/VST3/*.vst3 dist/
+          cp -R build/Source/Plugin/bvrco_fx_plugin_artefacts/${{ env.BUILD_TYPE }}/AU/*.component dist/
+          lipo -archs "dist/bvrco FX.vst3/Contents/MacOS/bvrco FX"
+          ditto -c -k --sequesterRsrc --keepParent dist bvrco-fx-macos-vst3-au.zip
+
+      # Plugin validation. Informational (does not block the build): download URLs / host quirks
+      # on CI runners occasionally fail independently of the plugin.
+      - name: pluginval (Windows)
+        if: matrix.platform == 'windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pv.zip
+          Expand-Archive pv.zip -DestinationPath pv
+          ./pv/pluginval.exe --strictness-level 5 --validate-in-process --skip-gui-tests "dist/bvrco FX.vst3"
+
+      - name: pluginval + auval (macOS)
+        if: matrix.platform == 'macos'
+        continue-on-error: true
+        run: |
+          curl -L https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip -o pv.zip
+          unzip -q pv.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --validate-in-process --skip-gui-tests "dist/bvrco FX.vst3"
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R dist/*.component ~/Library/Audio/Plug-Ins/Components/
+          auval -v aufx BvFx Bvrc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bvrco-fx-${{ matrix.platform }}
+          path: |
+            bvrco-fx-*.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artefacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artefacts/*.zip
+          generate_release_notes: true

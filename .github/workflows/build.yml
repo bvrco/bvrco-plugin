@@ -21,7 +21,7 @@ jobs:
           - name: Windows (VST3, x64)
             os: windows-latest
             platform: windows
-            configure: -G "Visual Studio 17 2022" -A x64
+configure: ""
           - name: macOS (VST3 + AU, universal arm64/x86_64)
             os: macos-latest
             platform: macos
